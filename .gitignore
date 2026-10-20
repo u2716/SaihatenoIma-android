@@ -1,0 +1,6 @@
+android/build*/
+android/out/
+*.apk
+*.keystore
+/chs/
+/chs_unpacked/

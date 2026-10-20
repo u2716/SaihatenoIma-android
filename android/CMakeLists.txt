@@ -1,0 +1,26 @@
+# libfarthest.so for the NativeActivity: the generated recompilation project
+# (game-derived, kept in WinRecomp/local) + the WinRecomp runtime + the Android host.
+cmake_minimum_required(VERSION 3.20)
+project(FarthestAndroid LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(WINRECOMP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../WinRecomp" CACHE PATH "WinRecomp source tree")
+# FARTHEST_CHS: the Chinese-patch build (Farthest2015_CHS.v1 data), from the patched image's project.
+option(FARTHEST_CHS "Build for the Chinese patch" OFF)
+if(FARTHEST_CHS)
+  set(GENERATED_PROJECT "${WINRECOMP_SOURCE}/local/farthest/project_chs" CACHE PATH "Generated recompilation project")
+else()
+  set(GENERATED_PROJECT "${WINRECOMP_SOURCE}/local/farthest/project" CACHE PATH "Generated recompilation project")
+endif()
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+add_subdirectory("${WINRECOMP_SOURCE}" winrecomp)
+file(GLOB GENERATED_PAGES "${GENERATED_PROJECT}/code_page_*.cpp")
+add_library(native_app_glue STATIC ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c)
+target_include_directories(native_app_glue PUBLIC ${ANDROID_NDK}/sources/android/native_app_glue)
+add_library(farthest SHARED src/android_main.cpp src/platform_android.cpp src/companion_jni.cpp "${GENERATED_PROJECT}/dispatch.cpp" ${GENERATED_PAGES})
+target_link_libraries(farthest PRIVATE winrecomp_guest native_app_glue android log)
+# NativeActivity looks up ANativeActivity_onCreate; keep it exported from the glue.
+set_target_properties(farthest PROPERTIES LINK_FLAGS "-u ANativeActivity_onCreate")
+if(FARTHEST_CHS)
+  target_compile_definitions(farthest PRIVATE FARTHEST_CHS)
+endif()
