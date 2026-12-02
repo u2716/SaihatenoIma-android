@@ -1,0 +1,151 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      chs:
+        description: 'Build Chinese version (CHS=1)'
+        required: false
+        type: boolean
+        default: false
+      abi:
+        description: 'ABI to build'
+        required: false
+        type: choice
+        default: arm64-v8a
+        options:
+          - arm64-v8a
+          - x86_64
+      game_url:
+        description: 'Optional URL to a zip containing your own Farthest2015.exe. If empty, uses secret GAME_ZIP_URL.'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # prepare.sh builds WinRecomp/build/winrecomp with CMake + Ninja + C++20 GCC.
+      # README says Windows: WinLibs / MinGW-w64. Force GCC so CMake does not pick MSVC.
+      - name: Set up MinGW-w64 GCC
+        uses: egor-tensin/setup-mingw@v2
+        with:
+          platform: x64
+
+      - name: Check build tools
+        run: |
+          set -e
+          gcc --version
+          g++ --version
+          cmake --version
+          ninja --version
+          echo "CC=gcc" >> "$GITHUB_ENV"
+          echo "CXX=g++" >> "$GITHUB_ENV"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required SDK packages
+        run: |
+          set -e
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "SDK is $SDK"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager.bat"
+          if [ ! -f "$SDKMGR" ]; then
+            echo "sdkmanager.bat not at $SDKMGR, trying PATH"
+            SDKMGR="sdkmanager.bat"
+          fi
+          yes | "$SDKMGR" --sdk_root="$SDK" "ndk;28.2.13676358" "build-tools;36.0.0" "platforms;android-36" "cmake;3.22.1"
+          ls "$SDK/ndk/28.2.13676358" > /dev/null
+          ls "$SDK/build-tools/36.0.0/aapt2.exe" > /dev/null
+          ls "$SDK/platforms/android-36/android.jar" > /dev/null
+          ls "$SDK/cmake/3.22.1/bin/cmake.exe" > /dev/null
+
+      # prepare.sh only needs Farthest2015.exe. It does:
+      #   cp <game>/Farthest2015.exe WinRecomp/local/farthest/
+      #   check SHA-256 == efb7ec8e00338376d37822880e7fb73ae86eca03895bf55a6b6826b1dda6a37f
+      #   winrecomp project Farthest2015.exe project --seed-file pruned_seeds.txt --hook-file hooks.txt
+      # With --chs it also patches 4 bytes and builds project_chs with hooks_chs.txt.
+      # No HD/, CD/, res/ or chs/ data is needed to build the APK.
+      - name: Download game exe
+        env:
+          GAME_URL_INPUT: ${{ inputs.game_url }}
+          GAME_URL_SECRET: ${{ secrets.GAME_ZIP_URL }}
+        run: |
+          set -e
+          URL="${GAME_URL_INPUT:-$GAME_URL_SECRET}"
+          if [ -z "$URL" ]; then
+            echo "No game URL provided. Set workflow input game_url or secret GAME_ZIP_URL to a zip containing your own Farthest2015.exe."
+            exit 1
+          fi
+          mkdir -p game
+          echo "Downloading game zip..."
+          curl -L --fail -o game.zip "$URL"
+          unzip -o game.zip -d game
+          echo "Game files:"
+          find game -maxdepth 3 -type f | head -20
+          EXE=$(find game -name "Farthest2015.exe" | head -n 1)
+          if [ -z "$EXE" ]; then
+            echo "Farthest2015.exe not found in zip"
+            exit 1
+          fi
+          echo "Found exe at $EXE"
+          GAME_DIR="$(pwd)/$(dirname "$EXE")"
+          echo "GAME_DIR=$GAME_DIR" >> "$GITHUB_ENV"
+          echo "GAME_DIR is $GAME_DIR"
+          echo "Expected SHA-256: efb7ec8e00338376d37822880e7fb73ae86eca03895bf55a6b6826b1dda6a37f"
+          sha256sum "$EXE"
+
+      - name: Prepare recompilation project
+        run: |
+          set -e
+          chmod +x tools/prepare.sh android/build_apk.sh || true
+          if [ "${{ inputs.chs }}" = "true" ]; then
+            tools/prepare.sh "$GAME_DIR" --chs
+          else
+            tools/prepare.sh "$GAME_DIR"
+          fi
+          echo "Generated:"
+          ls -R WinRecomp/local/farthest | head -40
+
+      - name: Build APK
+        env:
+          CHS: ${{ inputs.chs == true && '1' || '' }}
+          ABI: ${{ inputs.abi }}
+        run: |
+          set -e
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "Building with ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT JAVA_HOME=$JAVA_HOME CHS=$CHS ABI=$ABI"
+          android/build_apk.sh
+          ls -lh android/out/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: farthest-apk-${{ inputs.abi }}${{ inputs.chs == true && '-chs' || '' }}
+          path: android/out/*.apk
+          if-no-files-found: error
